@@ -1,0 +1,109 @@
+# https://docs.github.com/en/actions/publishing-packages/publishing-docker-images
+# https://github.com/daeuniverse/dae/blob/main/.github/workflows/docker.yml
+
+name: "Build dae Docker image"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths:
+      - 'docker/apps/dae/docker/**'
+      - '.github/workflows/dae-docker-build.yml'
+  schedule:
+    - cron: '30 22 * * 6' # See https://crontab.guru/#0_3_*_*_*
+
+env:
+  REPOSITORY_NAME: ${{ github.repository }}
+  GHCR_IMAGE_NAME: ghcr.io/y0ngb1n/dae
+  DOCKERHUB_IMAGE_NAME: y0ngb1n/dae
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: github.repository == 'y0ngb1n/dockerized'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Fetch dae version
+        id: get_dae_version
+        run: |
+          export TZ='Asia/Shanghai'
+          echo "build_date=$(date '+%Y-%m-%d-%H-%M-%S')" >> $GITHUB_OUTPUT
+          local_version=`sed -nr 's/ARG DAE_VERSION="(.*)"/\1/p' docker/apps/dae/docker/Dockerfile`
+          latest_version=$(curl -sSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            https://api.github.com/repos/daeuniverse/dae/releases/latest | jq -r '.tag_name')
+          if [ "$local_version" != "$latest_version" ]; then
+            echo "dae_version=$latest_version" >> $GITHUB_OUTPUT
+            echo "dae_latest_version=$latest_version" >> $GITHUB_ENV
+          fi
+      - name: Build and push Docker images
+        uses: docker/build-push-action@v7
+        if: steps.get_dae_version.outputs.dae_version != ''
+        with:
+          context: dae
+          file: ./docker/apps/dae/docker/Dockerfile
+          builder: ${{ steps.buildx.outputs.name }}
+          platforms: linux/arm/v7,linux/arm64,linux/amd64,linux/386
+          build-args: |
+            DAE_VERSION=${{ steps.get_dae_version.outputs.dae_version }}
+          push: true
+          tags: |
+            ${{ env.GHCR_IMAGE_NAME }}:${{ steps.get_dae_version.outputs.dae_version }}
+            ${{ env.GHCR_IMAGE_NAME }}:latest
+            ${{ env.DOCKERHUB_IMAGE_NAME }}:${{ steps.get_dae_version.outputs.dae_version }}
+            ${{ env.DOCKERHUB_IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Update dae version
+        if: steps.get_dae_version.outputs.dae_version != ''
+        run: |
+          sed -i 's/DAE_VERSION="[^"]*"/DAE_VERSION="'"$dae_latest_version"'"/g' docker/apps/dae/docker/Dockerfile
+          sed -i "s|image: .*|image: $GHCR_IMAGE_NAME:$dae_latest_version|g" docker/apps/dae/docker-compose.yaml
+      - name: Commit changes
+        if: steps.get_dae_version.outputs.dae_version != ''
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add -A
+
+          arr[0]="😂"
+          arr[1]="😱"
+          arr[2]="👿"
+          arr[3]="💩"
+          arr[4]="🙏"
+          arr[5]="🙈"
+          arr[6]="🐐"
+          arr[7]="🤖"
+          arr[8]="🪿"
+          arr[9]="👻"
+
+          rand=$[$RANDOM % ${#arr[@]}]
+
+          git commit -m "chore(bot): ${arr[$rand]} update dae version to ${{ steps.get_dae_version.outputs.dae_version }}"
+      - name: Push changes
+        uses: ad-m/github-push-action@master
+        # uses: actions-js/push@master
+        if: steps.get_dae_version.outputs.dae_version != ''
+        with:
+          directory: "dae"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
